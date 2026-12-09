@@ -44,7 +44,7 @@ export default function ResearchScene({ mode = "network", paused = false }: { mo
     const pointer = {x:0,y:0}; let dragging=false, lastX=0,lastY=0, yaw=0,pitch=0;
     const canvas=renderer.domElement;
     function move(e:PointerEvent){const b=canvas.getBoundingClientRect();pointer.x=(e.clientX-b.left)/Math.max(b.width,1)*2-1;pointer.y=(e.clientY-b.top)/Math.max(b.height,1)*2-1;if(dragging){yaw+=(e.clientX-lastX)*.008;pitch=Math.max(-1.2,Math.min(1.2,pitch+(e.clientY-lastY)*.008));lastX=e.clientX;lastY=e.clientY;}}
-    function down(e:PointerEvent){if(e.pointerType==="touch")return;dragging=true;lastX=e.clientX;lastY=e.clientY;canvas.setPointerCapture(e.pointerId);}
+    function down(e:PointerEvent){dragging=true;lastX=e.clientX;lastY=e.clientY;canvas.setPointerCapture(e.pointerId);}
     function up(){dragging=false;}
     function leave(){pointer.x=0;pointer.y=0;dragging=false;}
     canvas.addEventListener("pointermove",move);canvas.addEventListener("pointerdown",down);canvas.addEventListener("pointerup",up);canvas.addEventListener("pointercancel",up);canvas.addEventListener("pointerleave",leave);

@@ -1,11 +1,2 @@
-import { isIP } from "node:net";
-import submit from "../netlify/functions/submit.mjs";
-
-// Vercel supplies this header at its edge. Do not trust arbitrary client IP headers.
-export default {
-  fetch(request) {
-    const forwarded = request.headers.get("x-vercel-forwarded-for")?.trim();
-    const ip = forwarded && isIP(forwarded) ? forwarded : undefined;
-    return submit(request, { ip });
-  },
-};
+import { submit } from "../server/submit.mjs";
+export default { fetch(request) { return submit(request,request.headers.get("x-vercel-forwarded-for")?.split(",")[0]?.trim() || request.headers.get("x-forwarded-for")?.split(",")[0]?.trim()); } };
