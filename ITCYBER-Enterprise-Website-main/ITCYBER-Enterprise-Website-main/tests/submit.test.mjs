@@ -1,81 +1,35 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import handler from "../api/submit.mjs";
-import { readFileSync } from "node:fs";
+import { submit } from "../server/submit.mjs";
 
-const origin = "https://preview.example.test";
-const env = { SUPABASE_URL: "https://database.example.test", SUPABASE_SERVICE_ROLE_KEY: "mock-key", SUBMISSION_RATE_SECRET: "mock-secret-not-for-use", SITE_ORIGIN: origin };
-const body = { kind: "contact", name: "Test", email: "test@example.test", message: "Synthetic test enquiry", consent: true };
-function request(payload = body, headers = {}) {
-  return new Request(origin + "/api/submit", { method: "POST", headers: { origin, "content-type": "application/json", "x-vercel-forwarded-for": "192.0.2.1", ...headers }, body: typeof payload === "string" ? payload : JSON.stringify(payload) });
+const origin="https://preview.example.test";
+const config={SUPABASE_URL:"https://database.example.test",SUPABASE_SERVICE_ROLE_KEY:"test-only-key",SUBMISSION_RATE_SECRET:"test-only-secret",SITE_ORIGIN:origin};
+const payload={kind:"contact",name:"Test User",email:"test@example.test",message:"Fictional test enquiry",consent:true};
+const request=(body=payload,opts={})=>new Request(origin+"/api/submit",{method:"POST",headers:{origin,"content-type":"application/json",...opts.headers},body:typeof body==="string"?body:JSON.stringify(body),...Object.fromEntries(Object.entries(opts).filter(([k])=>k!=="headers"))});
+async function scenario(t,{body=payload,options={},status=400,ip="192.0.2.1",responses=[],missing=false}={}){
+ const before={...process.env};Object.assign(process.env,config);if(missing)delete process.env.SUPABASE_URL;
+ const calls=[];t.mock.method(globalThis,"fetch",async(url,init)=>{calls.push({url,init});const next=responses.shift();if(next instanceof Error)throw next;if(!next)throw Error("Unexpected upstream request");return Response.json(next.body,{status:next.status??200});});
+ try{const res=await submit(options.method==="GET"?new Request(origin+"/api/submit"):request(body,options),ip);assert.equal(res.status,status);assert.equal(res.headers.get("cache-control"),"no-store");return {json:await res.json(),calls};}
+ finally{for(const k of Object.keys(config)){if(before[k]===undefined)delete process.env[k];else process.env[k]=before[k];}}
 }
-async function isolated(fn) {
-  const before = Object.fromEntries(Object.keys(env).map(k => [k, process.env[k]]));
-  Object.assign(process.env, env);
-  const fetchBefore = globalThis.fetch;
-  const calls = [];
-  globalThis.fetch = async (url, init) => {
-    calls.push({url, init});
-    if (url.endsWith("/rpc/enterprise_take_rate_slot")) return Response.json(true);
-    if (url.endsWith("/enterprise_submissions?select=id")) return Response.json([{id: "mock-reference"}], {status: 201});
-    throw new Error("Unexpected outbound request");
-  };
-  try { await fn(calls); }
-  finally {
-    globalThis.fetch = fetchBefore;
-    for (const [k,v] of Object.entries(before)) { if (v === undefined) delete process.env[k]; else process.env[k] = v; }
-  }
-}
-test("routing preserves all fixed pages and excludes the API", () => {
-  const config = JSON.parse(readFileSync(new URL("../vercel.json", import.meta.url), "utf8"));
-  const routes = config.rewrites.map(r => r.source);
-  for (const path of ["/research","/projects","/products","/services","/industries","/about","/work","/solutions","/collaborate","/ideas","/contact","/careers","/privacy","/admin","/admin/login","/research/:slug"]) assert.ok(routes.includes(path), path);
-  assert.ok(config.rewrites.every(r => r.destination === "/index.html" && !r.source.startsWith("/api")));
-});
-test("Vercel submission handler rejects invalid requests without database access", async () => isolated(async calls => {
-  const cases = [
-    [new Request(origin + "/api/submit"), 405],
-    [request(body, {origin: "https://wrong.example.test"}), 403],
-    [request(body, {"content-type": "text/plain"}), 415],
-    [request("{"), 400],
-    [request("x".repeat(24001)), 413],
-    [request({...body, consent: false}), 400],
-    [request({...body, website: "bot"}), 400],
-    [request({...body, email: "invalid"}), 400],
-    [request({...body, kind: "idea"}), 400],
-    [request(body, {"x-vercel-forwarded-for": ""}), 503]
-  ];
-  for (const [req, status] of cases) {
-    const res = await handler.fetch(req);
-    assert.equal(res.status, status);
-    assert.equal(res.headers.get("cache-control"), "no-store");
-  }
-  assert.equal(calls.length, 0);
-}));
-test("missing configuration fails closed", async () => isolated(async calls => {
-  delete process.env.SUPABASE_SERVICE_ROLE_KEY;
-  assert.equal((await handler.fetch(request())).status, 503);
-  assert.equal(calls.length, 0);
-}));
-test("all three form types return a reference only after a successful write", async () => isolated(async calls => {
-  for (const kind of ["contact","collaboration","idea"]) {
-    const res = await handler.fetch(request({...body, kind, title: "Example idea"}));
-    assert.equal(res.status, 201);
-    assert.deepEqual(await res.json(), {reference: "mock-reference"});
-  }
-  assert.equal(calls.length, 9);
-  for (const call of calls.filter(c => c.url.includes("/rpc/"))) assert.match(JSON.parse(call.init.body).p_fingerprint, /^[a-f0-9]{64}$/);
-  for (const call of calls.filter(c => c.url.includes("enterprise_submissions?"))) assert.equal(JSON.parse(call.init.body).consent, undefined);
-}));
-test("rate limiting prevents writes", async () => isolated(async () => {
-  let count = 0;
-  globalThis.fetch = async () => { count++; return Response.json(false); };
-  assert.equal((await handler.fetch(request())).status, 429);
-  assert.equal(count, 1);
-}));
-test("database failure is reported without exposing internals", async () => isolated(async () => {
-  globalThis.fetch = async () => { throw new Error("private detail"); };
-  const res = await handler.fetch(request());
-  assert.equal(res.status, 503);
-  assert.doesNotMatch(await res.text(), /private detail/);
-}));
+const cases=[
+ ["method not allowed",{options:{method:"GET"},status:405}],
+ ["missing configuration",{missing:true,status:503}],
+ ["foreign origin",{options:{headers:{origin:"https://untrusted.example.test"}},status:403}],
+ ["incorrect media type",{options:{headers:{"content-type":"application/json-bad"}},status:415}],
+ ["malformed JSON",{body:"{"}],
+ ["invalid UTF-8 JSON structure",{body:"[]"}],
+ ["oversize body",{body:"x".repeat(24001),status:413}],
+ ["missing consent",{body:{...payload,consent:false}}],
+ ["honeypot",{body:{...payload,website:"bot"}}],
+ ["invalid email",{body:{...payload,email:"bad"}}],
+ ["unknown type",{body:{...payload,kind:"other"}}],
+ ["idea needs problem and solution",{body:{...payload,kind:"idea"}}],
+ ["unsafe supporting link",{body:{...payload,attachment_url:"javascript:alert(1)"}}],
+ ["missing IP",{ip:"",status:503}],
+];
+for(const [name,args] of cases)test(name,async t=>{const {calls}=await scenario(t,args);assert.equal(calls.length,0);});
+test("rate limit rejection does not save",async t=>{const {calls}=await scenario(t,{status:429,responses:[{body:false}]});assert.equal(calls.length,1);});
+test("database error does not claim success",async t=>{const {json,calls}=await scenario(t,{status:503,responses:[{body:true},{body:true},{body:{error:"db error"},status:500}]});assert.equal(calls.length,3);assert.equal(json.reference,undefined);});
+test("network failure does not claim success",async t=>{const {json}=await scenario(t,{status:503,responses:[new Error("network")]});assert.equal(json.reference,undefined);});
+test("success returns stored reference and omits consent and honeypot fields from row",async t=>{const id="00000000-0000-4000-8000-000000000001";const {json,calls}=await scenario(t,{status:201,responses:[{body:true},{body:true},{body:[{id}]}]});assert.equal(json.reference,id);assert.equal(calls.length,3);assert.match(JSON.parse(calls[0].init.body).p_fingerprint,/^[0-9a-f]{64}$/);const row=JSON.parse(calls[2].init.body);assert.equal(row.email,payload.email);assert.equal(row.consent,undefined);assert.equal(row.website,undefined);});
